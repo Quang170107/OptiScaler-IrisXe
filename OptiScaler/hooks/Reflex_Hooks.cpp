@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Reflex_Hooks.h"
 #include <Config.h>
+#include <misc/LosslessSync.h>
 
 #include <nvapi/fakenvapi.h>
 
@@ -394,7 +395,7 @@ void ReflexHooks::update(bool optiFg_FgState, bool isVulkan)
     if (!State::Instance().reflexLimitsFps)
         return;
 
-    float currentFps = Config::Instance()->FramerateLimit.value_or_default();
+    float currentFps = LosslessSync::GetEffectiveFpsCap(Config::Instance()->FramerateLimit.value_or_default());
     static bool lastDlssgDetectedState = false;
 
     if (lastDlssgDetectedState != _dlssgDetected)

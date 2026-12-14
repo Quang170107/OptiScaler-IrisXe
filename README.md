@@ -1,3 +1,22 @@
+> [!IMPORTANT]
+> ### Unofficial Modified Fork — OptiScaler IrisXe FPS (GPL-3.0)
+>
+> **This repository (`https://github.com/Quang170107/OptiScaler-IrisXe`) is an unofficial, modified fork of [OptiScaler](https://github.com/optiscaler/OptiScaler)** created by `cdozdil` and the OptiScaler contributors.
+>
+> - **Modified date:** 2026-12-15 (based on OptiScaler v0.9.5)
+> - **Target hardware:** Intel Core i5-12500H / Intel Iris Xe Graphics (80 EU, DP4a) / 16 GB RAM / 1920x1200 @ 60Hz
+> - **Key modifications in this fork:**
+>   - Iris Xe defaults (`fsr31` across DX11/DX12/Vulkan, `DLSSEnabled=false`, 59 FPS cap, laptop-tuned 0.5 ms busy-wait `FrameLimit`, EcoQoS background threads, AVX2 build, `LogLevel=4`, lazy GPU timestamp queries).
+>   - **Iris Xe FPS Presets** & **Auto-DRS** (10% trimmed-mean frametime scaling, VRAM cap helper).
+>   - Built-in **Iris Xe Low Latency** engine (`Off` / `On Queue 1` / `Ultra JIT Anti-Lag` + Auto Intel XeLL across DX11, DX12, Vulkan, and Frame Generation).
+>   - **Lossless Scaling Companion (`LosslessSync`)** (`Auto` / `Force 2x` / `Force 3x`, exact refresh-divisor FPS cap, auto VSync off, Borderless Flip-Model, GPU headroom reservation, auto-hide FPS overlay).
+>   - 1-Click PowerShell installer/uninstaller (`Dist_OptiScaler_IrisXe_FPS/Install_IrisXe_OptiScaler.bat`).
+> - **License & Warranty (GNU GPL v3.0):** This modified work is licensed under the **GNU General Public License v3.0** (see [`LICENSE`](LICENSE)) and is distributed **WITHOUT ANY WARRANTY**. Full Corresponding Source is published in this repository.
+> - **Support:** Please do **NOT** report issues from this unofficial fork to the upstream OptiScaler developers.
+> - **Third-Party Redistributables:** Bundled SDK binaries in release packages (`Intel XeSS/XeLL`, `AMD FidelityFX SDK v2`, `Microsoft DirectX Agility SDK`) remain governed by their respective licenses in `Licenses/`.
+
+---
+
 <div align="center">
 
   ![Logo](https://github.com/user-attachments/assets/c7dad5da-0b29-4710-8a57-b58e4e407abd)

@@ -537,7 +537,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext
 
     if (InFeatureID == NVSDK_NGX_Feature_SuperSampling)
     {
-        std::string upscalerChoice = "fsr22"; // Default FSR 2.2.1
+        std::string upscalerChoice = Config::Instance()->Dx11Upscaler.value_or_default();
 
         // If original NVNGX available use DLSS as base upscaler
         if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::IsDx11Inited())

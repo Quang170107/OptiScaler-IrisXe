@@ -82,8 +82,9 @@ void PrepareLogger()
 
             if (Config::Instance()->LogAsync.value_or_default())
             {
-                // Set the queue size for asynchronous logging
-                spdlog::init_thread_pool(8192, Config::Instance()->LogAsyncThreads.value_or_default());
+                // Set the queue size for asynchronous logging (pinned to EcoQoS / E-Cores on hybrid CPUs)
+                spdlog::init_thread_pool(8192, Config::Instance()->LogAsyncThreads.value_or_default(),
+                                         []() { Util::SetCurrentThreadEcoQoS(); });
             }
 
             std::vector<spdlog::sink_ptr> sinks;

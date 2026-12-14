@@ -12,6 +12,7 @@
 #include <resource_tracking/ResTrack_Dx12.h>
 
 #include <misc/FrameLimit.h>
+#include <misc/LowLatency.h>
 #include <menu/menu_overlay_dx.h>
 #include <upscaler_time/UpscalerTime_Dx12.h>
 
@@ -1411,6 +1412,13 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     if (willPresent)
         State::Instance().FGPresentIsCalled = true;
 
+    const bool fgActive = (fg != nullptr && fg->IsActive() && !fg->IsPaused());
+    const bool runLowLatency =
+        willPresent && State::Instance().activeFgOutput != FGOutput::NoFG && !State::Instance().isRunningOnDXVK;
+
+    if (runLowLatency)
+        LowLatency::OnPrePresentDx12(currentCommandQueue, fgActive);
+
     HRESULT result;
     if (pPresentParameters == nullptr)
         result = o_FGSCPresent(This, SyncInterval, Flags);
@@ -1429,11 +1437,8 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
     Hudfix_Dx12::PresentEnd();
 
-    if (willPresent && !State::Instance().reflexLimitsFps && State::Instance().activeFgOutput != FGOutput::NoFG &&
-        !State::Instance().isRunningOnDXVK)
-    {
-        FrameLimit::sleep(fg != nullptr ? fg->IsActive() && !fg->IsPaused() : false);
-    }
+    if (runLowLatency)
+        LowLatency::OnPostPresentDx12(currentCommandQueue, fgActive);
 
     if ((Config::Instance()->SimulateWaitableObject.value_or_default() ||
          (State::Instance().GameEngine == GameEngineType::Unity &&

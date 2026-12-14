@@ -13,6 +13,8 @@
 
 #include <nvapi/fakenvapi.h>
 #include <hooks/Reflex_Hooks.h>
+#include <misc/LowLatency.h>
+#include <misc/LosslessSync.h>
 
 #include <version_check.h>
 
@@ -21,6 +23,7 @@
 #include <mutex>
 #include <cstdarg>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 
@@ -2101,6 +2104,141 @@ bool MenuCommon::RenderMenu()
     (void) io;
     auto currentFeature = state.currentFeature;
 
+    LosslessSync::Poll();
+
+    // Iris Xe Auto-DRS controller (10% trimmed mean + FramerateLimit sync + proportional step + CPU-bound guard)
+    {
+        static double lastAutoDrsCheckTime = 0.0;
+        static double lastScaleDownTime = 0.0;
+        static double lastScaleUpTime = 0.0;
+        static double lastBeforeScaleDownMs = 0.0;
+        static int ineffectiveSteps = 0;
+        static double cpuBoundPauseUntil = 0.0;
+
+        if (config->AutoDrsEnabled.value_or_default() && currentFeature != nullptr && !currentFeature->IsFrozen())
+        {
+            if (now - lastAutoDrsCheckTime >= 500.0)
+            {
+                lastAutoDrsCheckTime = now;
+
+                std::array<double, 60> samples {};
+                size_t count = 0;
+                const size_t total = state.frameTimes.size();
+                const size_t startIdx = total > 60 ? total - 60 : 0;
+                for (size_t i = startIdx; i < total && count < samples.size(); ++i)
+                {
+                    double ft = state.frameTimes[i];
+                    if (ft > 0.5 && ft < 250.0)
+                        samples[count++] = ft;
+                }
+
+                if (count >= 20)
+                {
+                    std::sort(samples.begin(), samples.begin() + count);
+                    const size_t trim = count / 10;
+                    double sumMs = 0.0;
+                    for (size_t i = trim; i < count - trim; ++i)
+                        sumMs += samples[i];
+                    const size_t trimmedCount = count - 2 * trim;
+                    const double trimmedAvgMs = sumMs / static_cast<double>(trimmedCount);
+
+                    const bool lsActive = LosslessSync::IsActive();
+                    const float configuredTarget = std::clamp(config->AutoDrsTargetFps.value_or_default(), 25.0f, 60.0f);
+                    const float rawFpsCap = config->FramerateLimit.value_or_default();
+                    const float fpsCap = LosslessSync::GetEffectiveFpsCap(rawFpsCap);
+                    const bool capped = (fpsCap >= 15.0f);
+                    const float effectiveTargetFps =
+                        lsActive ? fpsCap
+                                 : (capped ? std::min(configuredTarget, std::max(15.0f, fpsCap - 2.0f)) : configuredTarget);
+                    const double lsHeadroomMs =
+                        lsActive ? static_cast<double>(std::clamp(config->LosslessGpuHeadroomMs.value_or_default(), 1.0f, 6.0f))
+                                 : 0.0;
+                    const double capMs = capped ? (1000.0 / static_cast<double>(fpsCap)) : 0.0;
+                    const double targetMs =
+                        lsActive ? std::max(8.0, (1000.0 / static_cast<double>(effectiveTargetFps)) - lsHeadroomMs)
+                                 : (1000.0 / static_cast<double>(effectiveTargetFps));
+
+                    const float minR = std::clamp(config->AutoDrsMinRatio.value_or_default(), 1.2f, 2.5f);
+                    const float maxR = std::clamp(config->AutoDrsMaxRatio.value_or_default(), minR, 3.0f);
+
+                    float initialRatio = 1.70f;
+                    if (currentFeature->DisplayWidth() > 0 && currentFeature->RenderWidth() > 0)
+                        initialRatio = static_cast<float>(currentFeature->DisplayWidth()) /
+                                       static_cast<float>(currentFeature->RenderWidth());
+
+                    const float curRatio =
+                        config->UpscaleRatioOverrideEnabled.value_or_default()
+                            ? std::clamp(config->UpscaleRatioOverrideValue.value_or_default(), minR, maxR)
+                            : std::clamp(initialRatio, minR, maxR);
+                    float newRatio = curRatio;
+
+                    if (trimmedAvgMs > targetMs * 1.08 && (now - lastScaleDownTime >= 1500.0) &&
+                        (now >= cpuBoundPauseUntil))
+                    {
+                        if (lastBeforeScaleDownMs > 0.0)
+                        {
+                            if (trimmedAvgMs >= lastBeforeScaleDownMs * 0.97)
+                                ++ineffectiveSteps;
+                            else
+                                ineffectiveSteps = 0;
+                        }
+
+                        if (ineffectiveSteps >= 2)
+                        {
+                            newRatio = std::max(minR, curRatio - 0.10f);
+                            ineffectiveSteps = 0;
+                            lastBeforeScaleDownMs = 0.0;
+                            cpuBoundPauseUntil = now + 6000.0;
+                            lastScaleDownTime = now;
+                            lastScaleUpTime = now;
+                        }
+                        else
+                        {
+                            const double errorRatio = (trimmedAvgMs - targetMs) / targetMs;
+                            const float step =
+                                std::round(std::clamp(static_cast<float>(errorRatio * 0.5), 0.05f, 0.20f) * 20.0f) /
+                                20.0f;
+                            newRatio = std::min(maxR, curRatio + step);
+                            lastBeforeScaleDownMs = trimmedAvgMs;
+                            lastScaleDownTime = now;
+                            lastScaleUpTime = now;
+                        }
+                    }
+                    else
+                    {
+                        const bool hasHeadroom =
+                            lsActive ? (trimmedAvgMs < targetMs * 0.90 &&
+                                        LowLatency::GetStats().lastWaitMs >= static_cast<float>(lsHeadroomMs) * 0.8f)
+                                     : ((trimmedAvgMs < targetMs * 0.88) || (capped && trimmedAvgMs <= capMs * 1.03));
+                        if (hasHeadroom && (now - lastScaleUpTime >= 3000.0))
+                        {
+                            newRatio = std::max(minR, curRatio - 0.05f);
+                            lastScaleUpTime = now;
+                            ineffectiveSteps = 0;
+                            lastBeforeScaleDownMs = 0.0;
+                        }
+                    }
+
+                    newRatio = std::round(newRatio * 20.0f) / 20.0f;
+
+                    if (!config->UpscaleRatioOverrideEnabled.value_or_default() ||
+                        std::abs(newRatio - curRatio) >= 0.01f)
+                    {
+                        config->QualityRatioOverrideEnabled = false;
+                        config->UpscaleRatioOverrideEnabled = true;
+                        config->UpscaleRatioOverrideValue = newRatio;
+                    }
+                }
+            }
+        }
+        else
+        {
+            lastBeforeScaleDownMs = 0.0;
+            ineffectiveSteps = 0;
+            cpuBoundPauseUntil = 0.0;
+        }
+    }
+
     bool newFrame = false;
 
     // Moved here to prevent gamepad key replay
@@ -2246,9 +2384,12 @@ bool MenuCommon::RenderMenu()
         splashMessage = splashText[std::rand() % splashText.size()];
     }
 
+    const bool showFpsOverlay =
+        config->ShowFps.value_or_default() && !(LosslessSync::ShouldHideFpsOverlay() && !_isVisible);
+
     // New frame check
     if ((!config->DisableSplash.value_or_default() && now > splashStart && now < splashLimit) ||
-        (updateNoticeVisible && now < updateNoticeLimit) || config->ShowFps.value_or_default() || _isVisible)
+        (updateNoticeVisible && now < updateNoticeLimit) || showFpsOverlay || _isVisible)
     {
         if (!_isUWP)
         {
@@ -2409,7 +2550,7 @@ bool MenuCommon::RenderMenu()
     float averageFrameTime = 0.0f;
     float averageUpscalerFT = 0.0f;
 
-    if (config->ShowFps.value_or_default() || _isVisible)
+    if (showFpsOverlay || _isVisible)
     {
         float frameCnt = 0;
         frameTime = 0;
@@ -2436,7 +2577,7 @@ bool MenuCommon::RenderMenu()
     }
 
     // If Fps overlay is visible
-    if (config->ShowFps.value_or_default())
+    if (showFpsOverlay)
     {
         bool stylePushed = false;
 
@@ -3033,6 +3174,320 @@ bool MenuCommon::RenderMenu()
                     ImGui::PopFont();
                 else
                     ImGui::SetWindowFontScale(menuResScale);
+            }
+
+            if (auto ch = ScopedCollapsingHeader("Iris Xe FPS Presets (i5-12500H / 60Hz)",
+                                                 ImGuiTreeNodeFlags_DefaultOpen);
+                ch.IsHeaderOpen())
+            {
+                ScopedIndent indent {};
+                ImGui::Spacing();
+
+                auto applyPreset = [&](const char* dx11, const char* dx12, const char* vk, bool rcas,
+                                       bool overrideSharp, float sharpVal, float fpsCap, bool showFps, bool skipBias,
+                                       bool overrideRatios, float qQ, float qB, float qP, float qUP)
+                {
+                    config->Dx11Upscaler = dx11;
+                    config->Dx12Upscaler = dx12;
+                    config->VulkanUpscaler = vk;
+                    config->RcasEnabled = rcas;
+                    config->OverrideSharpness = overrideSharp;
+                    if (overrideSharp)
+                        config->Sharpness = sharpVal;
+
+                    _limitFps = fpsCap;
+                    config->FramerateLimit = fpsCap;
+                    config->ShowFps = showFps;
+
+                    if (skipBias)
+                        config->DlssReactiveMaskBias = 0.0f;
+                    else
+                        config->DlssReactiveMaskBias.reset();
+
+                    config->AutoDrsEnabled = false;
+                    config->UpscaleRatioOverrideEnabled = false;
+                    config->QualityRatioOverrideEnabled = overrideRatios;
+                    if (overrideRatios)
+                    {
+                        config->QualityRatio_Quality = qQ;
+                        config->QualityRatio_Balanced = qB;
+                        config->QualityRatio_Performance = qP;
+                        config->QualityRatio_UltraPerformance = qUP;
+                    }
+
+                    if (currentFeature != nullptr && !currentFeature->IsFrozen())
+                    {
+                        std::string targetBackend = (state.api == DX11) ? dx11 : ((state.api == DX12) ? dx12 : vk);
+                        std::string activeBackend = GetBackendCode(state.api);
+                        if (activeBackend != targetBackend)
+                        {
+                            if (targetBackend == "xess")
+                            {
+                                config->DisableReactiveMask.reset();
+                                config->DlssReactiveMaskBias.reset();
+                            }
+                            state.newBackend = targetBackend;
+                            MARK_ALL_BACKENDS_CHANGED();
+                        }
+                    }
+                };
+
+                if (ImGui::Button("Max FPS (FSR 3.1 + 59)"))
+                    applyPreset("fsr31", "fsr31", "fsr31", false, false, 0.40f, 59.0f, true, true, false, 1.5f, 1.7f,
+                                2.0f, 3.0f);
+                ShowTooltip("FSR 3.1 across DX11/DX12/Vulkan, RCAS off, Bias pass off (saves Iris Xe bandwidth), 59 FPS cap.");
+
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button("Ultra FPS (2.2x)"))
+                    applyPreset("fsr31", "fsr31", "fsr31", false, false, 0.40f, 59.0f, true, true, true, 1.65f, 1.85f,
+                                2.20f, 2.60f);
+                ShowTooltip("FSR 3.1 + 1920x1200 sweet-spot ratios (Q 1.65 / B 1.85 / P 2.20 / UP 2.60), RCAS & Bias off, 59 FPS cap. Toggle in-game quality once to apply new ratio.");
+
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button("Balanced (FSR 3.1 + RCAS)"))
+                    applyPreset("fsr31", "fsr31", "fsr31", true, true, 0.50f, 59.0f, true, false, false, 1.5f, 1.7f,
+                                2.0f, 3.0f);
+                ShowTooltip("FSR 3.1 with RCAS sharpening (0.50), default reactive bias, and 59 FPS cap.");
+
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button("Sharp (XeSS DP4a)"))
+                    applyPreset("fsr31", "xess", "xess", true, true, 0.35f, 59.0f, true, false, false, 1.5f, 1.7f,
+                                2.0f, 3.0f);
+                ShowTooltip("Intel XeSS DP4a on DX12/Vulkan (FSR 3.1 on DX11) + RCAS (0.35) + 59 FPS cap.");
+
+                // Row 2: Framerate, Free Sharpness, Save
+                if (ImGui::Button("Smooth 30"))
+                {
+                    _limitFps = 30.0f;
+                    config->FramerateLimit = 30.0f;
+                }
+                ShowTooltip("Lock 30 FPS (exact half of 60Hz = 33.3ms) for smooth frame pacing and cool laptop temps on heavy games.");
+
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button("Uncapped FPS"))
+                {
+                    _limitFps = 0.0f;
+                    config->FramerateLimit = 0.0f;
+                }
+                ShowTooltip("Disable FPS cap (0 = uncapped) for benchmarking.");
+
+                ImGui::SameLine(0.0f, 6.0f);
+                bool freeSharpActive = config->MipmapBiasOverride.has_value() && config->MipmapBiasOverride.value() < 0.0f;
+                if (ImGui::Button(freeSharpActive ? "Free Sharp (Mip -0.6): ON" : "Free Sharp (Mip -0.6): OFF"))
+                {
+                    if (!freeSharpActive)
+                    {
+                        _mipBias = -0.6f;
+                        config->MipmapBiasOverride = -0.6f;
+                        config->MipmapBiasFixedOverride = false;
+                        config->AnisotropyOverride = 8;
+                    }
+                    else
+                    {
+                        _mipBias = 0.0f;
+                        config->MipmapBiasOverride.reset();
+                        config->AnisotropyOverride.reset();
+                    }
+                }
+                ShowTooltip("Sharpen textures via Mipmap Bias (-0.6) + 8x Anisotropic Filtering with ~0 FPS cost (no RCAS bandwidth pass).");
+
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button("Save Preset"))
+                    config->SaveIni();
+                ShowTooltip("Save active settings to OptiScaler.ini.");
+
+                // Row 3: VRAM Cap + Auto-DRS
+                int curVram = config->DxgiVRAM.has_value()
+                                  ? config->DxgiVRAM.value()
+                                  : (config->VulkanVRAM.has_value() ? config->VulkanVRAM.value() : 0);
+                const char* vramLabel = (curVram == 4) ? "VRAM: 4GB" : ((curVram == 6) ? "VRAM: 6GB" : "VRAM: Auto");
+                if (ImGui::Button(vramLabel))
+                {
+                    if (curVram == 0)
+                    {
+                        config->DxgiVRAM = 4;
+                        config->VulkanVRAM = 4;
+                    }
+                    else if (curVram == 4)
+                    {
+                        config->DxgiVRAM = 6;
+                        config->VulkanVRAM = 6;
+                    }
+                    else
+                    {
+                        config->DxgiVRAM.reset();
+                        config->VulkanVRAM.reset();
+                    }
+                }
+                ShowTooltip("Caps reported VRAM (GB) to prevent 16GB shared-RAM overflow & stutter. Click Save Preset and restart game to apply.");
+
+                ImGui::SameLine(0.0f, 10.0f);
+                if (bool autoDrs = config->AutoDrsEnabled.value_or_default(); ImGui::Checkbox("Auto-DRS", &autoDrs))
+                {
+                    config->AutoDrsEnabled = autoDrs;
+                    if (!autoDrs)
+                        config->UpscaleRatioOverrideEnabled = false;
+                }
+                ShowTooltip("Dynamically adjusts Upscale Ratio (1.50x-2.30x) using a 10% trimmed-mean frametime (ignores spike stutters) and automatically syncs with FramerateLimit.");
+
+                if (config->AutoDrsEnabled.value_or_default())
+                {
+                    ImGui::SameLine(0.0f, 8.0f);
+                    float tFps = config->AutoDrsTargetFps.value_or_default();
+                    ImGui::SetNextItemWidth(90.0f * menuResScale);
+                    if (ImGui::SliderFloat("Target##AutoDrs", &tFps, 28.0f, 58.0f, "%.0f fps"))
+                        config->AutoDrsTargetFps = tFps;
+
+                    ImGui::SameLine(0.0f, 6.0f);
+                    float liveRatio = config->UpscaleRatioOverrideEnabled.value_or_default()
+                                          ? config->UpscaleRatioOverrideValue.value_or_default()
+                                          : 1.70f;
+                    float fpsCap = config->FramerateLimit.value_or_default();
+                    float effTarget = (fpsCap >= 15.0f) ? std::min(tFps, std::max(15.0f, fpsCap - 2.0f)) : tFps;
+                    if (effTarget < tFps - 0.5f)
+                        ImGui::Text("(%.2fx | cap->%.0f)", liveRatio, effTarget);
+                    else
+                        ImGui::Text("(%.2fx)", liveRatio);
+                }
+
+                // Row 4: Built-in Iris Xe Low Latency
+                int llMode = std::clamp(config->LowLatencyMode.value_or_default(), 0, 2);
+                const char* llLabel = (llMode == 0) ? "Low Latency: Off"
+                                                    : ((llMode == 1) ? "Low Latency: On (Queue 1)" : "Low Latency: Ultra (JIT)");
+                if (ImGui::Button(llLabel))
+                {
+                    config->LowLatencyMode = (llMode + 1) % 3;
+                }
+                ShowTooltip("Built-in latency reduction across DX11, DX12, Vulkan, and Frame Generation (auto-defers to native Reflex/fakenvapi when active).\n"
+                            "On (Queue 1): Caps render queue to 1 frame (DX11 MaxFrameLatency=1 / DX12 Fence / Intel XeLL).\n"
+                            "Ultra (JIT): Adds closed-loop Adaptive JIT Anti-Lag pacing to drain GPU queue when GPU-bound.");
+
+                ImGui::SameLine(0.0f, 8.0f);
+                if (bool autoXeLL = config->LowLatencyAutoXeLL.value_or_default();
+                    ImGui::Checkbox("Auto XeLL", &autoXeLL))
+                {
+                    config->LowLatencyAutoXeLL = autoXeLL;
+                }
+                ShowTooltip("Automatically uses bundled libxell.dll (Intel Xe Low Latency) on DX12 when supported; falls back cleanly to DX12 Fence otherwise.");
+
+                if (config->LowLatencyMode.value_or_default() == 2)
+                {
+                    ImGui::SameLine(0.0f, 8.0f);
+                    float headroom = config->LowLatencyHeadroomMs.value_or_default();
+                    ImGui::SetNextItemWidth(90.0f * menuResScale);
+                    if (ImGui::SliderFloat("Headroom##LowLat", &headroom, 0.3f, 3.5f, "%.1f ms"))
+                        config->LowLatencyHeadroomMs = headroom;
+                    ShowTooltip("Safety margin before GPU finishes (lower = lower latency, higher = safer against FPS drops). Default: 1.2 ms.");
+                }
+
+                auto llStats = LowLatency::GetStats();
+                std::string llStatus = LowLatency::GetStatusString();
+                if (llStats.backend != LowLatencyBackend::Off)
+                {
+                    ImGui::TextColored(toneMapColor(ImVec4(0.55f, 0.85f, 1.0f, 1.0f)),
+                                       "Latency Active: %s | Wait: %.1f ms | JIT Sleep: %.1f ms", llStatus.c_str(),
+                                       llStats.lastWaitMs, llStats.lastJitSleepMs);
+                }
+                else
+                {
+                    ImGui::TextDisabled("Latency Active: %s", llStatus.c_str());
+                }
+
+                // Row 5: Lossless Scaling Companion
+                int lsMode = std::clamp(config->LosslessSyncMode.value_or_default(), 0, 3);
+                const char* lsLabel = (lsMode == 0)
+                                          ? "Lossless Sync: Off"
+                                          : ((lsMode == 1) ? "Lossless Sync: Auto (Detect LS)"
+                                                           : ((lsMode == 2) ? "Lossless Sync: Force LSFG 2x"
+                                                                            : "Lossless Sync: Force LSFG 3x"));
+                if (ImGui::Button(lsLabel))
+                {
+                    config->LosslessSyncMode = (lsMode + 1) % 4;
+                }
+                ShowTooltip("Automatically syncs OptiScaler with Lossless Scaling (LSFG / LS1 / FSR) on Intel Iris Xe:\n"
+                            "- Locks base FPS to MonitorHz / Multiplier (e.g. 30 FPS for 2x @ 60Hz)\n"
+                            "- Disables in-game VSync & forces Borderless window for WGC capture\n"
+                            "- Reserves GPU Headroom for LosslessScaling.exe & auto-hides OptiScaler FPS overlay");
+
+                if (lsMode == 1)
+                {
+                    ImGui::SameLine(0.0f, 6.0f);
+                    int mult = std::clamp(config->LosslessMultiplier.value_or_default(), 2, 4);
+                    char multLabel[32] {};
+                    std::snprintf(multLabel, sizeof(multLabel), "Mult: %dx##LSMult", mult);
+                    if (ImGui::Button(multLabel))
+                    {
+                        config->LosslessMultiplier = (mult >= 4) ? 2 : (mult + 1);
+                    }
+                    ShowTooltip("Target LSFG frame generation multiplier used in Auto mode (2x = 30 FPS, 3x = 20 FPS, 4x = 15 FPS on 60Hz).");
+                }
+
+                ImGui::SameLine(0.0f, 6.0f);
+                if (ImGui::Button("LSFG 2x Setup"))
+                {
+                    config->LosslessSyncMode = 1;
+                    config->LosslessMultiplier = 2;
+                    config->LosslessAutoHideOverlay = true;
+                    config->LosslessForceBorderless = true;
+                    config->LowLatencyMode = 2;
+                    config->FGEnabled = false;
+                    config->AutoDrsEnabled = true;
+                    config->RcasEnabled = false;
+                    config->OverrideSharpness = false;
+                    config->DlssReactiveMaskBias = 0.0f;
+                }
+                ShowTooltip("1-Click optimal setup for Lossless Scaling LSFG 2x on Iris Xe:\n"
+                            "Auto LS Sync (2x), Ultra JIT Low Latency, Internal FG Off, Auto-DRS On, RCAS & Bias Off (saves bandwidth for LS).");
+
+                if (bool autoHideFps = config->LosslessAutoHideOverlay.value_or_default();
+                    ImGui::Checkbox("Auto-Hide FPS##LS", &autoHideFps))
+                {
+                    config->LosslessAutoHideOverlay = autoHideFps;
+                }
+                ShowTooltip("Automatically hides OptiScaler's FPS overlay while Lossless Scaling is scaling so LSFG doesn't interpolate overlay text.");
+
+                ImGui::SameLine(0.0f, 8.0f);
+                if (bool lsBorderless = config->LosslessForceBorderless.value_or_default();
+                    ImGui::Checkbox("Force Borderless##LS", &lsBorderless))
+                {
+                    config->LosslessForceBorderless = lsBorderless;
+                }
+                ShowTooltip("Prevents Exclusive Fullscreen so Lossless Scaling can capture the game cleanly.");
+
+                ImGui::SameLine(0.0f, 8.0f);
+                float lsHeadroom = config->LosslessGpuHeadroomMs.value_or_default();
+                ImGui::SetNextItemWidth(85.0f * menuResScale);
+                if (ImGui::SliderFloat("LS Headroom##LS", &lsHeadroom, 1.0f, 6.0f, "%.1f ms"))
+                    config->LosslessGpuHeadroomMs = lsHeadroom;
+                ShowTooltip("GPU time (ms) reserved for Lossless Scaling shaders/LSFG on shared Iris Xe GPU. Default: 2.5 ms.");
+
+                auto lsState = LosslessSync::GetState();
+                if (lsState.active)
+                {
+                    ImGui::TextColored(toneMapColor(ImVec4(0.35f, 0.95f, 0.45f, 1.0f)),
+                                       "LS Sync: ACTIVE (%dx -> Cap %.0f FPS @ %dHz | VSync Off | +%.1fms GPU Headroom)",
+                                       lsState.activeMultiplier, lsState.targetBaseFps, lsState.monitorHz,
+                                       config->LosslessGpuHeadroomMs.value_or_default());
+
+                    if (state.currentFG != nullptr && state.currentFG->IsActive() && !state.currentFG->IsPaused())
+                    {
+                        ImGui::TextColored(toneMapColor(ImVec4(1.0f, 0.75f, 0.15f, 1.0f)),
+                                           "Warning: Internal FG + Lossless Scaling both active (double-FG)! Disable internal FG.");
+                    }
+                }
+                else if (lsState.appDetected)
+                {
+                    ImGui::TextColored(toneMapColor(ImVec4(0.55f, 0.85f, 1.0f, 1.0f)),
+                                       "LS Sync: Standby (Lossless Scaling app detected - start scaling to engage %.0f FPS @ %dHz)",
+                                       lsState.targetBaseFps, lsState.monitorHz);
+                }
+                else if (lsMode == 1)
+                {
+                    ImGui::TextDisabled("LS Sync: Waiting for Lossless Scaling (%dHz -> %.0f FPS on %dx)",
+                                        lsState.monitorHz, lsState.targetBaseFps, lsState.activeMultiplier);
+                }
+
+                ImGui::Spacing();
             }
 
             if (ImGui::BeginTable("main", 2, ImGuiTableFlags_SizingStretchSame))
@@ -5238,7 +5693,10 @@ bool MenuCommon::RenderMenu()
                     }
                     else
                     {
-                        currentMethod = "Fallback";
+                        if (Config::Instance()->LowLatencyMode.value_or_default() > 0)
+                            currentMethod = LowLatency::GetStatusString();
+                        else
+                            currentMethod = "Fallback";
                     }
 
                     if (state.rtssReflexInjection)

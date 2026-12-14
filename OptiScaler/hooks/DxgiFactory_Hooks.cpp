@@ -5,6 +5,7 @@
 #include "D3D12_Hooks.h"
 
 #include <Config.h>
+#include <misc/LosslessSync.h>
 
 #include <spoofing/Dxgi_Spoofing.h>
 #include <wrapped/wrapped_swapchain.h>
@@ -214,8 +215,12 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
               localDesc.BufferCount, localDesc.Flags, (SIZE_T) localDesc.OutputWindow, localDesc.Windowed,
               _skipFGSwapChainCreation);
 
-    if (State::Instance().activeFgOutput == FGOutput::XeFG &&
-        Config::Instance()->FGXeFGForceBorderless.value_or_default())
+    LosslessSync::Poll(true);
+    const bool lsForceBorderless = LosslessSync::ShouldForceBorderless();
+
+    if ((State::Instance().activeFgOutput == FGOutput::XeFG &&
+         Config::Instance()->FGXeFGForceBorderless.value_or_default()) ||
+        lsForceBorderless)
     {
         State::Instance().SCExclusiveFullscreenRequested = !localDesc.Windowed;
         localDesc.Windowed = true;
@@ -232,7 +237,8 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
     }
 
     // Flip model doesn't support MSAA or sRGB buffers
-    if (Config::Instance()->OverrideVsync.value_or_default() && localDesc.SampleDesc.Count <= 1 &&
+    if ((Config::Instance()->OverrideVsync.value_or_default() || lsForceBorderless) &&
+        localDesc.SampleDesc.Count <= 1 &&
         localDesc.BufferDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
         localDesc.BufferDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
     {
@@ -509,8 +515,12 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
     if (pFullscreenDesc != nullptr)
         memcpy(&localFullscreenDesc, pFullscreenDesc, sizeof(DXGI_SWAP_CHAIN_FULLSCREEN_DESC));
 
-    if (State::Instance().activeFgOutput == FGOutput::XeFG &&
-        Config::Instance()->FGXeFGForceBorderless.value_or_default())
+    LosslessSync::Poll(true);
+    const bool lsForceBorderless = LosslessSync::ShouldForceBorderless();
+
+    if ((State::Instance().activeFgOutput == FGOutput::XeFG &&
+         Config::Instance()->FGXeFGForceBorderless.value_or_default()) ||
+        lsForceBorderless)
     {
         State::Instance().SCExclusiveFullscreenRequested = pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
         localFullscreenDesc.Windowed = true;
@@ -527,7 +537,8 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
     }
 
     // Flip model doesn't support MSAA or sRGB buffers
-    if (Config::Instance()->OverrideVsync.value_or_default() && localDesc.SampleDesc.Count <= 1 &&
+    if ((Config::Instance()->OverrideVsync.value_or_default() || lsForceBorderless) &&
+        localDesc.SampleDesc.Count <= 1 &&
         localDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && localDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
     {
         localDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;

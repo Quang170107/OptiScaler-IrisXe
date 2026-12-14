@@ -313,6 +313,7 @@ void VersionCheck::Start()
     std::thread(
         []()
         {
+            Util::SetCurrentThreadEcoQoS();
             try
             {
                 RunVersionCheck();

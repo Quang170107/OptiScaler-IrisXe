@@ -993,3 +993,14 @@ void Util::SetFlagEnvVar(const wchar_t* name, bool enabled)
             ucrtPutenv(name, crtValue);
     }
 }
+
+void Util::SetCurrentThreadEcoQoS()
+{
+    THREAD_POWER_THROTTLING_STATE powerThrottling {};
+    powerThrottling.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+    powerThrottling.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+    powerThrottling.StateMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+
+    SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &powerThrottling, sizeof(powerThrottling));
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+}

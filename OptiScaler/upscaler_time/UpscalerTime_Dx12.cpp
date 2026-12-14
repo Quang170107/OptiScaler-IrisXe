@@ -1,9 +1,22 @@
 #include "pch.h"
 #include "UpscalerTime_Dx12.h"
 
+#include <Config.h>
 #include <State.h>
+#include <menu/menu_overlay_base.h>
 
 #include <include/d3dx/d3dx12.h>
+
+#include <atomic>
+
+static std::atomic<bool> s_dx12QueryActive { false };
+
+static bool ShouldMeasureUpscalerTime()
+{
+    auto cfg = Config::Instance();
+    return MenuOverlayBase::IsVisible() ||
+           (cfg->ShowFps.value_or_default() && cfg->FpsOverlayType.value_or_default() >= FpsOverlay_Full);
+}
 
 void UpscalerTimeDx12::Init(ID3D12Device* device)
 {
@@ -38,13 +51,15 @@ void UpscalerTimeDx12::Init(ID3D12Device* device)
 
 void UpscalerTimeDx12::UpscaleStart(ID3D12GraphicsCommandList* cmdList)
 {
-    if (_queryHeap != nullptr)
+    const bool active = ShouldMeasureUpscalerTime() && _queryHeap != nullptr;
+    s_dx12QueryActive.store(active, std::memory_order_relaxed);
+    if (active)
         cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
 }
 
 void UpscalerTimeDx12::UpscaleEnd(ID3D12GraphicsCommandList* cmdList)
 {
-    if (_queryHeap != nullptr)
+    if (s_dx12QueryActive.exchange(false, std::memory_order_relaxed) && _queryHeap != nullptr)
     {
         cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
 

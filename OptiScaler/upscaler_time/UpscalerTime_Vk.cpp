@@ -1,7 +1,20 @@
 #include "pch.h"
 #include "UpscalerTime_Vk.h"
 
+#include <Config.h>
 #include <State.h>
+#include <menu/menu_overlay_base.h>
+
+#include <atomic>
+
+static std::atomic<bool> s_vkQueryActive { false };
+
+static bool ShouldMeasureUpscalerTime()
+{
+    auto cfg = Config::Instance();
+    return MenuOverlayBase::IsVisible() ||
+           (cfg->ShowFps.value_or_default() && cfg->FpsOverlayType.value_or_default() >= FpsOverlay_Full);
+}
 
 void UpscalerTimeVk::Init(VkDevice device, VkPhysicalDevice pd)
 {
@@ -19,7 +32,9 @@ void UpscalerTimeVk::Init(VkDevice device, VkPhysicalDevice pd)
 
 void UpscalerTimeVk::UpscaleStart(VkCommandBuffer cmdBuffer)
 {
-    if (_queryPool == VK_NULL_HANDLE)
+    const bool active = ShouldMeasureUpscalerTime() && _queryPool != VK_NULL_HANDLE;
+    s_vkQueryActive.store(active, std::memory_order_relaxed);
+    if (!active)
         return;
 
     vkCmdResetQueryPool(cmdBuffer, _queryPool, 0, 2);
@@ -28,7 +43,7 @@ void UpscalerTimeVk::UpscaleStart(VkCommandBuffer cmdBuffer)
 
 void UpscalerTimeVk::UpscaleEnd(VkCommandBuffer cmdBuffer)
 {
-    if (_queryPool == VK_NULL_HANDLE)
+    if (!s_vkQueryActive.exchange(false, std::memory_order_relaxed) || _queryPool == VK_NULL_HANDLE)
         return;
 
     vkCmdWriteTimestamp(cmdBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _queryPool, 1);

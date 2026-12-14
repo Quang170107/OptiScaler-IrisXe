@@ -307,6 +307,7 @@ void LoadAsiPlugins()
         std::thread(
             []()
             {
+                Util::SetCurrentThreadEcoQoS();
                 try
                 {
 

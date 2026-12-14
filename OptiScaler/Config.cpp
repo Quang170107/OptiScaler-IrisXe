@@ -694,6 +694,24 @@ bool Config::Reload(std::filesystem::path iniPath)
             XeSSDx11Library.set_from_config(readWString("Libraries", "XeSSDx11Path"));
         }
 
+        // Iris Xe Auto-DRS
+        {
+            AutoDrsEnabled.set_from_config(readBool("IrisXe", "AutoDrsEnabled"));
+            AutoDrsTargetFps.set_from_config(readFloat("IrisXe", "AutoDrsTargetFps"));
+            AutoDrsMinRatio.set_from_config(readFloat("IrisXe", "AutoDrsMinRatio"));
+            AutoDrsMaxRatio.set_from_config(readFloat("IrisXe", "AutoDrsMaxRatio"));
+
+            LowLatencyMode.set_from_config(readInt("IrisXe", "LowLatencyMode"));
+            LowLatencyHeadroomMs.set_from_config(readFloat("IrisXe", "LowLatencyHeadroomMs"));
+            LowLatencyAutoXeLL.set_from_config(readBool("IrisXe", "LowLatencyAutoXeLL"));
+
+            LosslessSyncMode.set_from_config(readInt("IrisXe", "LosslessSyncMode"));
+            LosslessMultiplier.set_from_config(readInt("IrisXe", "LosslessMultiplier"));
+            LosslessAutoHideOverlay.set_from_config(readBool("IrisXe", "LosslessAutoHideOverlay"));
+            LosslessForceBorderless.set_from_config(readBool("IrisXe", "LosslessForceBorderless"));
+            LosslessGpuHeadroomMs.set_from_config(readFloat("IrisXe", "LosslessGpuHeadroomMs"));
+        }
+
         if (fakenvapi::isUsingFakenvapi())
             return ReloadFakenvapi();
 
@@ -1404,6 +1422,31 @@ bool Config::SaveIni()
                      wstring_to_string(Instance()->XeLLLibrary.value_for_config_or(L"auto")).c_str());
         ini.SetValue("Libraries", "XeSSDx11Path",
                      wstring_to_string(Instance()->XeSSDx11Library.value_for_config_or(L"auto")).c_str());
+    }
+
+    // Iris Xe Auto-DRS
+    {
+        ini.SetValue("IrisXe", "AutoDrsEnabled", GetBoolValue(Instance()->AutoDrsEnabled.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "AutoDrsTargetFps",
+                     GetFloatValue(Instance()->AutoDrsTargetFps.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "AutoDrsMinRatio", GetFloatValue(Instance()->AutoDrsMinRatio.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "AutoDrsMaxRatio", GetFloatValue(Instance()->AutoDrsMaxRatio.value_for_config()).c_str());
+
+        ini.SetValue("IrisXe", "LowLatencyMode", GetIntValue(Instance()->LowLatencyMode.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "LowLatencyHeadroomMs",
+                     GetFloatValue(Instance()->LowLatencyHeadroomMs.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "LowLatencyAutoXeLL",
+                     GetBoolValue(Instance()->LowLatencyAutoXeLL.value_for_config()).c_str());
+
+        ini.SetValue("IrisXe", "LosslessSyncMode", GetIntValue(Instance()->LosslessSyncMode.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "LosslessMultiplier",
+                     GetIntValue(Instance()->LosslessMultiplier.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "LosslessAutoHideOverlay",
+                     GetBoolValue(Instance()->LosslessAutoHideOverlay.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "LosslessForceBorderless",
+                     GetBoolValue(Instance()->LosslessForceBorderless.value_for_config()).c_str());
+        ini.SetValue("IrisXe", "LosslessGpuHeadroomMs",
+                     GetFloatValue(Instance()->LosslessGpuHeadroomMs.value_for_config()).c_str());
     }
 
     auto pathWStr = absoluteFileName.wstring();

@@ -1,17 +1,24 @@
 #include "pch.h"
 #include "FrameLimit.h"
+#include "LosslessSync.h"
 
 #include "Config.h"
+#include <immintrin.h>
 // #include "hooks/D3D11Hooks.h"
 
-inline uint64_t FrameLimit::get_timestamp()
+uint64_t FrameLimit::get_timestamp()
 {
-    FILETIME fileTime;
-    GetSystemTimePreciseAsFileTime(&fileTime);
+    static const uint64_t freq = []() -> uint64_t
+    {
+        LARGE_INTEGER f {};
+        QueryPerformanceFrequency(&f);
+        return f.QuadPart > 0 ? static_cast<uint64_t>(f.QuadPart) : 10'000'000ULL;
+    }();
 
-    uint64_t time = (static_cast<uint64_t>(fileTime.dwHighDateTime) << 32) | fileTime.dwLowDateTime;
-
-    return time * 100;
+    LARGE_INTEGER counter {};
+    QueryPerformanceCounter(&counter);
+    const uint64_t ticks = static_cast<uint64_t>(counter.QuadPart);
+    return (ticks / freq) * 1'000'000'000ULL + ((ticks % freq) * 1'000'000'000ULL) / freq;
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/sync/using-waitable-timer-objects
@@ -40,14 +47,15 @@ inline int FrameLimit::busywait_sleep(int64_t ns)
     auto wait_until = current_time + ns;
     while (current_time < wait_until)
     {
+        _mm_pause();
         current_time = get_timestamp();
     }
     return 0;
 }
 
-inline int FrameLimit::combined_sleep(int64_t ns)
+int FrameLimit::combined_sleep(int64_t ns)
 {
-    constexpr int64_t busywait_threshold = 2'000'000; // 2ms
+    constexpr int64_t busywait_threshold = 500'000; // 0.5ms (tuned for laptop shared TDP)
     int status {};
     auto current_time = get_timestamp();
     if (ns <= busywait_threshold)
@@ -62,28 +70,69 @@ inline int FrameLimit::combined_sleep(int64_t ns)
     return status;
 }
 
+int64_t FrameLimit::compute_cap_sleep_ns(bool fgActive, uint64_t nowNs, uint32_t fgMultiplier)
+{
+    auto fpsCap = LosslessSync::GetEffectiveFpsCap(Config::Instance()->FramerateLimit.value_or_default());
+    if (fpsCap <= 0.0f)
+    {
+        next_deadline_ns = 0;
+        last_interval_ns = 0;
+        return 0;
+    }
+
+    uint64_t interval_ns =
+        static_cast<uint64_t>(std::clamp(1'000'000'000.0 / static_cast<double>(fpsCap), 1'000.0, 100'000'000'000.0));
+
+    if (fgActive)
+        interval_ns *= std::max(2u, fgMultiplier);
+
+    last_interval_ns = interval_ns;
+
+    if (next_deadline_ns == 0)
+    {
+        next_deadline_ns = nowNs;
+        return 0;
+    }
+
+    const uint64_t target_ns = next_deadline_ns + interval_ns;
+    if (nowNs < target_ns)
+        return static_cast<int64_t>(target_ns - nowNs);
+
+    return 0;
+}
+
+void FrameLimit::mark_frame_end(uint64_t nowNs)
+{
+    previous_frame_time = nowNs;
+
+    if (next_deadline_ns == 0 || last_interval_ns == 0)
+    {
+        next_deadline_ns = nowNs;
+        return;
+    }
+
+    next_deadline_ns += last_interval_ns;
+    if (nowNs > next_deadline_ns + last_interval_ns || next_deadline_ns > nowNs + last_interval_ns)
+        next_deadline_ns = nowNs;
+}
+
 void FrameLimit::sleep(bool fgActive)
 {
-    if (auto fpsCap = Config::Instance()->FramerateLimit.value_or_default(); fpsCap > 0.0f)
+    if (auto fpsCap = LosslessSync::GetEffectiveFpsCap(Config::Instance()->FramerateLimit.value_or_default());
+        fpsCap > 0.0f)
     {
-        uint64_t min_interval_us = std::clamp((uint64_t) (1'000'000 / fpsCap), 0ULL, 100'000'000ULL);
-
-        if (fgActive)
-            min_interval_us *= 2;
-
-        static uint64_t previous_frame_time = 0;
         uint64_t current_time = get_timestamp();
-        uint64_t frame_time = current_time - previous_frame_time;
-        if (frame_time < 1000 * min_interval_us)
+        int64_t sleepNs = compute_cap_sleep_ns(fgActive, current_time, 2);
+        if (sleepNs > 0)
         {
             static bool errorLogged = false;
 
-            if (auto res = combined_sleep(min_interval_us * 1000 - frame_time); res && !errorLogged)
+            if (auto res = combined_sleep(sleepNs); res && !errorLogged)
             {
                 LOG_ERROR("Sleep command failed: {}", res);
                 errorLogged = true;
             }
         }
-        previous_frame_time = get_timestamp();
+        mark_frame_end(get_timestamp());
     }
 }

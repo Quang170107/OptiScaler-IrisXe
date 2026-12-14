@@ -629,7 +629,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsComma
 
     if (InFeatureID == NVSDK_NGX_Feature_SuperSampling)
     {
-        std::string upscalerChoice = "xess"; // Default XeSS
+        std::string upscalerChoice = Config::Instance()->Dx12Upscaler.value_or_default();
 
         // If original NVNGX available use DLSS as base upscaler
         if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::IsDx12Inited())

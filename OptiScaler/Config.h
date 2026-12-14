@@ -205,7 +205,7 @@ class Config
     CustomOptional<bool> LogToNGX { false };
     CustomOptional<bool> OpenConsole { false };
     CustomOptional<bool> DebugWait { false }; // not in ini
-    CustomOptional<int> LogLevel { 0 };
+    CustomOptional<int> LogLevel { 4 };
     CustomOptional<std::wstring> LogFileName { L"OptiScaler.log" };
     CustomOptional<bool> LogSingleFile { true };
     CustomOptional<bool> LogAsync { false };
@@ -217,7 +217,7 @@ class Config
     CustomOptional<bool> CreateHeaps { true };
 
     // DLSS
-    CustomOptional<bool> DLSSEnabled { true };
+    CustomOptional<bool> DLSSEnabled { false };
     CustomOptional<bool> RenderPresetOverride { false };
     CustomOptional<uint32_t> RenderPresetForAll { 0 };
     CustomOptional<uint32_t> RenderPresetDLAA { 0 };
@@ -288,13 +288,13 @@ class Config
     CustomOptional<bool, SoftDefault> OverlayMenu { true };
     CustomOptional<int> ShortcutKey { VK_INSERT };
     CustomOptional<bool> ExtendedLimits { false };
-    CustomOptional<bool> ShowFps { false };
+    CustomOptional<bool> ShowFps { true };
     /// 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
     CustomOptional<int> FpsOverlayPos { 0 };
     /// 0 Only FPS, 1 +Avg FPS & Upscaler info 2 +Frame Time,
     /// 3 +Upscaler Time, 4 +Frame Time Graph, 5 +Upscaler Time Graph
     /// 6 +Reflex timings
-    CustomOptional<FpsOverlay> FpsOverlayType { FpsOverlay_JustFPS };
+    CustomOptional<FpsOverlay> FpsOverlayType { FpsOverlay_Simple };
     CustomOptional<int> FpsShortcutKey { VK_PRIOR };
     CustomOptional<int> FpsCycleShortcutKey { VK_NEXT };
     CustomOptional<bool> FpsOverlayHorizontal { false };
@@ -307,8 +307,8 @@ class Config
     CustomOptional<int> FGShortcutKey { VK_END };
     CustomOptional<bool> LightTheme { false };
     CustomOptional<float> MenuAccentColorR { 0.00f };
-    CustomOptional<float> MenuAccentColorG { 0.40f };
-    CustomOptional<float> MenuAccentColorB { 0.77f };
+    CustomOptional<float> MenuAccentColorG { 0.55f };
+    CustomOptional<float> MenuAccentColorB { 0.90f };
     CustomOptional<float> MenuBGColorR { 0.0f };
     CustomOptional<float> MenuBGColorG { 0.0f };
     CustomOptional<float> MenuBGColorB { 0.0f };
@@ -336,6 +336,26 @@ class Config
     CustomOptional<float> QualityRatio_Performance { 2.0f };
     CustomOptional<float> QualityRatio_UltraPerformance { 3.0f };
 
+    // Iris Xe Auto-DRS
+    CustomOptional<bool> AutoDrsEnabled { false };
+    CustomOptional<float> AutoDrsTargetFps { 55.0f };
+    CustomOptional<float> AutoDrsMinRatio { 1.50f };
+    CustomOptional<float> AutoDrsMaxRatio { 2.30f };
+
+    // Iris Xe Low Latency
+    // 0 = Off, 1 = On (1-frame render queue cap / XeLL), 2 = Ultra (Queue cap + Adaptive JIT Anti-Lag)
+    CustomOptional<int> LowLatencyMode { 1 };
+    CustomOptional<float> LowLatencyHeadroomMs { 1.2f };
+    CustomOptional<bool> LowLatencyAutoXeLL { true };
+
+    // Iris Xe Lossless Scaling Companion
+    // 0 = Off, 1 = Auto (Detect Lossless Scaling), 2 = Force LSFG 2x, 3 = Force LSFG 3x
+    CustomOptional<int> LosslessSyncMode { 1 };
+    CustomOptional<int> LosslessMultiplier { 2 };
+    CustomOptional<bool> LosslessAutoHideOverlay { true };
+    CustomOptional<bool> LosslessForceBorderless { true };
+    CustomOptional<float> LosslessGpuHeadroomMs { 2.5f };
+
     // ProcessFilter
     CustomOptional<std::wstring, NoDefault> TargetProcess;
     CustomOptional<std::wstring> ProcessExclusionList = {
@@ -348,7 +368,7 @@ class Config
     };
 
     // Hotfixes
-    CustomOptional<bool> CheckForUpdate { true };
+    CustomOptional<bool> CheckForUpdate { false };
     CustomOptional<bool, SoftDefault> DisableOverlays { false };
     CustomOptional<bool, SoftDefault> ManualInputPolling { false };
 
@@ -388,9 +408,9 @@ class Config
     CustomOptional<bool, SoftDefault> CreateD3D12DeviceForLuma { false };
 
     // Upscalers
-    CustomOptional<std::string, SoftDefault> Dx11Upscaler { "fsr22" };
-    CustomOptional<std::string, SoftDefault> Dx12Upscaler { "xess" };
-    CustomOptional<std::string, SoftDefault> VulkanUpscaler { "fsr22" };
+    CustomOptional<std::string, SoftDefault> Dx11Upscaler { "fsr31" };
+    CustomOptional<std::string, SoftDefault> Dx12Upscaler { "fsr31" };
+    CustomOptional<std::string, SoftDefault> VulkanUpscaler { "fsr31" };
 
     // Output Scaling
     CustomOptional<bool> OutputScalingEnabled { false };
@@ -581,7 +601,7 @@ class Config
     CustomOptional<bool, SoftDefault> EnableFfxInputs { true };
 
     // Framerate
-    CustomOptional<float> FramerateLimit { 0.0f };
+    CustomOptional<float> FramerateLimit { 59.0f };
 
     // HDR
     CustomOptional<bool> ForceHDR { false };

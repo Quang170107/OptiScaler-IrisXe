@@ -12,6 +12,7 @@
 
 #include <misc/DeferredRelease.h>
 #include <misc/FrameLimit.h>
+#include <misc/LowLatency.h>
 #include "Reflex_Hooks.h"
 
 #include <spoofing/Vulkan_Spoofing.h>
@@ -248,15 +249,15 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
 
     ReflexHooks::update(false, true);
 
+    LowLatency::OnPrePresentVk();
+
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     auto result = o_QueuePresentKHR(queue, &localPresentInfo);
 
     DeferredRelease::Process();
 
-    // Unsure about Vulkan Reflex fps limit and if that could be causing an issue here
-    if (!State::Instance().reflexLimitsFps)
-        FrameLimit::sleep(false);
+    LowLatency::OnPostPresentVk();
 
     LOG_FUNC_RESULT(result);
     return result;

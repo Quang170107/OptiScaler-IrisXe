@@ -12,6 +12,8 @@
 #include <menu/menu_overlay_dx.h>
 
 #include <misc/FrameLimit.h>
+#include <misc/LowLatency.h>
+#include <misc/LosslessSync.h>
 #include <misc/DeferredRelease.h>
 #include <upscaler_time/UpscalerTime_Dx11.h>
 #include <upscaler_time/UpscalerTime_Dx12.h>
@@ -407,6 +409,22 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         LOG_DEBUG("Final SyncInterval: {}", SyncInterval);
     }
+    else if (willPresent && isCurrent)
+    {
+        LosslessSync::Poll();
+        if (LosslessSync::IsActive())
+        {
+            // Disable game VSync during Lossless Scaling to avoid double-VSync stutter & lag
+            SyncInterval = 0;
+
+            DXGI_SWAP_CHAIN_DESC scDesc {};
+            bool allowTearing = pSwapChain->GetDesc(&scDesc) == S_OK &&
+                                (scDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 && scDesc.Windowed;
+
+            if (allowTearing && !State::Instance().realExclusiveFullscreen)
+                Flags |= DXGI_PRESENT_ALLOW_TEARING;
+        }
+    }
 
     // DXVK check, it's here because of upscaler time calculations
     if (State::Instance().isRunningOnDXVK)
@@ -476,6 +494,17 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             State::Instance().frameCount = _frameCounter;
     }
 
+    const bool runLowLatency =
+        willPresent && isCurrent && State::Instance().activeFgOutput == FGOutput::NoFG && !State::Instance().isRunningOnDXVK;
+
+    if (runLowLatency)
+    {
+        if (isD3D11)
+            LowLatency::OnPrePresentDx11();
+        else if (cq != nullptr)
+            LowLatency::OnPrePresentDx12(cq, false);
+    }
+
     LOG_DEBUG("Calling original present");
 
     // swapchain present
@@ -486,6 +515,14 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     if (willPresent)
         DeferredRelease::Process();
+
+    if (runLowLatency)
+    {
+        if (isD3D11)
+            LowLatency::OnPostPresentDx11(device, pSwapChain, false);
+        else if (cq != nullptr)
+            LowLatency::OnPostPresentDx12(cq, false);
+    }
 
     // DXGI_STATUS_OCCLUDED etc. are not errors
     if (SUCCEEDED(presentResult))
@@ -715,6 +752,9 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
                 MenuOverlayDx::CleanupRenderTarget(true, _handle);
             }
 
+            if (isCurrent)
+                LowLatency::OnSwapchainRelease();
+
             if (State::Instance().currentSwapchain == this)
                 State::Instance().currentSwapchain = nullptr;
 
@@ -814,11 +854,6 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::Present(UINT SyncInterval, UIN
     {
         auto isCurrent = IsCurrentSwapchain(this) || State::Instance().currentSwapchain == nullptr;
         result = LocalPresent(_real, SyncInterval, Flags, nullptr, _device, _handle, _uwp, isCurrent);
-
-        // When Reflex can't be used to limit, sleep in present
-        if (isCurrent && !State::Instance().reflexLimitsFps && State::Instance().activeFgOutput == FGOutput::NoFG &&
-            !State::Instance().isRunningOnDXVK)
-            FrameLimit::sleep(false);
     }
     else
     {
@@ -838,6 +873,16 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::SetFullscreenState(BOOL Fullsc
 {
     LOG_DEBUG("Fullscreen: {}, pTarget: {:X}, Caller: {}", Fullscreen, (size_t) pTarget,
               Util::WhoIsTheCaller(_ReturnAddress()));
+
+    if (Fullscreen && IsCurrentSwapchain(this))
+    {
+        LosslessSync::Poll();
+        if (LosslessSync::ShouldForceBorderless())
+        {
+            LOG_INFO("Blocking exclusive fullscreen transition for Lossless Scaling compatibility");
+            return S_OK;
+        }
+    }
 
     HRESULT result = S_OK;
 
@@ -919,6 +964,8 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
 
     if (IsCurrentSwapchain(this))
     {
+        LowLatency::OnSwapchainResize();
+
         if (Config::Instance()->FGEnabled.value_or_default())
         {
             State::Instance().FGresetCapturedResources = true;
@@ -1154,11 +1201,6 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::Present1(UINT SyncInterval, UI
     {
         auto isCurrent = IsCurrentSwapchain(this) || State::Instance().currentSwapchain == nullptr;
         result = LocalPresent(_real1, SyncInterval, Flags, pPresentParameters, _device, _handle, _uwp, isCurrent);
-
-        // When Reflex can't be used to limit, sleep in present
-        if (isCurrent && !State::Instance().reflexLimitsFps && State::Instance().activeFgOutput == FGOutput::NoFG &&
-            !State::Instance().isRunningOnDXVK)
-            FrameLimit::sleep(false);
     }
     else
     {
@@ -1211,6 +1253,11 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::GetSourceSize(UINT* pWidth, UI
 
 HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::SetMaximumFrameLatency(UINT MaxLatency)
 {
+    if (!State::Instance().reflexLimitsFps && Config::Instance()->LowLatencyMode.value_or_default() >= 1 &&
+        MaxLatency > 1)
+    {
+        MaxLatency = 1;
+    }
     return _real2->SetMaximumFrameLatency(MaxLatency);
 }
 
@@ -1302,6 +1349,8 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
 
     if (IsCurrentSwapchain(this))
     {
+        LowLatency::OnSwapchainResize();
+
         if (Config::Instance()->FGEnabled.value_or_default())
         {
             State::Instance().FGresetCapturedResources = true;

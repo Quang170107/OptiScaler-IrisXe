@@ -823,7 +823,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature1(VkDevice InDevice
 
     if (InFeatureID == NVSDK_NGX_Feature_SuperSampling)
     {
-        std::string upscalerChoice = "fsr22"; // Default XeSS
+        std::string upscalerChoice = Config::Instance()->VulkanUpscaler.value_or_default();
 
         // If original NVNGX available use DLSS as base upscaler
         if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::IsVulkanInited())
